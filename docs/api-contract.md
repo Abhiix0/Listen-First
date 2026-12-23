@@ -110,16 +110,16 @@ Health check for the process and its dependencies.
 }
 ```
 
-**Response 503** (Gemini unreachable on startup probe):
+**Response 503** (provider unreachable on startup probe):
 ```json
 {
   "status": "degraded",
-  "reason": "gemini_unavailable",
+  "reason": "provider_unavailable",
   "timestamp": "2026-12-23T14:30:00.000Z"
 }
 ```
 
-**Notes:** The health endpoint does not create sessions or call Gemini per-request. It may optionally perform a lightweight Gemini ping at application startup and cache the result.
+**Notes:** The health endpoint does not create sessions or call the provider per-request. It may optionally perform a lightweight provider ping at application startup and cache the result.
 
 ---
 
@@ -169,7 +169,8 @@ Create a new session. Transitions internally through CREATED to ACTIVE immediate
 | HTTP | `code` | Condition |
 |---|---|---|
 | 422 | `validation_error` | `learner_name` too long |
-| 503 | `gemini_unavailable` | Gemini API unreachable at startup check |
+| 429 | `capacity_exceeded` | In-memory session cap reached; retry later |
+| 503 | `provider_unavailable` | Session initialisation failed at the provider boundary |
 
 ---
 
@@ -304,11 +305,28 @@ Returns HTTP 200 with the original response object unchanged. The backend does n
 | HTTP | `code` | Condition |
 |---|---|---|
 | 404 | `session_not_found` | Unknown `session_id` |
-| 409 | `session_not_active` | Session is ESCALATED or COMPLETED |
+| 409 | `session_not_active` | Session is ESCALATED or COMPLETED; also returned when a manual escalate/end won the race against an in-flight turn — the late provider response is discarded and nothing is appended |
 | 409 | `turn_in_progress` | Same `client_turn_id` is still being processed |
 | 409 | `concurrent_turn_conflict` | A different turn is in-flight; retry after it completes |
 | 409 | `turn_id_conflict` | Same `client_turn_id` with different `text` payload |
-| 422 | `validation_error` | Text empty, too long, or `client_turn_id` missing/too long |
+| 422 | `validation_error` | Text empty, too long, malformed JSON body, or `client_turn_id` missing/too long |
+| 503 | `provider_unavailable` | The conversation provider failed. Retrying with the SAME `client_turn_id` is safe and starts a fresh logical attempt |
+
+**Provider-failure retry semantics.** A failed turn is never cached as a
+result. On `provider_unavailable` the server releases the turn reservation, so
+a retry with the same `client_turn_id` (and the same text) re-invokes the
+provider and, on success, commits exactly one transcript pair. Replays of a
+turn that already committed return the cached result without any provider
+call. A `turn_id_conflict` remains reserved for the same-id-different-text
+case only.
+
+**Terminal races.** Escalate and end acquire the per-session lock, set state
+and release any in-flight reservation token immediately; they never wait for a
+provider response. A turn that returns after that point fails a state and
+reservation-token recheck before any write, its response is discarded, and the
+client receives `409 session_not_active` with the authoritative status
+available from `GET /sessions/{id}`. Committed replay results stay cached, so
+idempotent replays still work after a session ends.
 
 ---
 
