@@ -1,0 +1,22 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens (technical-blueprint.md §10).
+ * Screens are implemented in a later phase; this file only establishes
+ * the palette so that styles remain consistent from the first component.
+ */
+@theme {
+  --color-forest-deepest: #092b28;
+  --color-forest-dark: #17443a;
+  --color-forest-mid: #78917a;
+  --color-forest-sage: #eae8dc;
+  --color-forest-cream: #f8f6ef;
+  --color-accent-gold: #c6a77b;
+  --color-ui-dark: #292b28;
+  --color-ui-mid: #777a72;
+}
+
+body {
+  background-color: var(--color-forest-deepest);
+  color: var(--color-forest-cream);
+}
