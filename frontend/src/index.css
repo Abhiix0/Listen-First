@@ -1,22 +1,199 @@
+@import "@fontsource/cormorant-garamond/400.css";
+@import "@fontsource/cormorant-garamond/500.css";
+@import "@fontsource/cormorant-garamond/600.css";
+@import "@fontsource/dm-sans/400.css";
+@import "@fontsource/dm-sans/500.css";
+@import "@fontsource/dm-sans/700.css";
 @import "tailwindcss";
 
-/*
- * Design tokens (technical-blueprint.md §10).
- * Screens are implemented in a later phase; this file only establishes
- * the palette so that styles remain consistent from the first component.
- */
+/* ------------------------------------------------------------------ *
+ * Design tokens — docs/technical-blueprint.md §10.
+ * Forest palette, editorial typography, translucent surfaces.
+ * ------------------------------------------------------------------ */
 @theme {
   --color-forest-deepest: #092b28;
   --color-forest-dark: #17443a;
   --color-forest-mid: #78917a;
   --color-forest-sage: #eae8dc;
   --color-forest-cream: #f8f6ef;
-  --color-accent-gold: #c6a77b;
-  --color-ui-dark: #292b28;
-  --color-ui-mid: #777a72;
+  --color-forest-sand: #c6a77b;
+  --color-ink: #292b28;
+  --color-muted: #777a72;
+  /* Darker stand-in for muted text on light surfaces (AA for small text). */
+  --color-muted-deep: #4a4e49;
+
+  --font-display: "Cormorant Garamond", "Iowan Old Style", Georgia, serif;
+  --font-body: "DM Sans", "Segoe UI", system-ui, sans-serif;
+
+  --radius-card: 1.25rem;
+  --shadow-surface: 0 24px 60px -32px rgb(9 43 40 / 0.55);
 }
 
-body {
-  background-color: var(--color-forest-deepest);
-  color: var(--color-forest-cream);
+/* ------------------------------------------------------------------ *
+ * Base layer: layout primitives, focus treatment, motion policy.
+ * ------------------------------------------------------------------ */
+@layer base {
+  html {
+    font-family: var(--font-body);
+    color: var(--color-forest-cream);
+    background-color: var(--color-forest-deepest);
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100svh;
+  }
+
+  /* Editorial type scale: fluid, readable from 360px upward. */
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-weight: 500;
+    line-height: 1.08;
+    letter-spacing: -0.01em;
+  }
+
+  h1 {
+    font-size: clamp(2.5rem, 1.6rem + 4.2vw, 4.75rem);
+  }
+
+  h2 {
+    font-size: clamp(1.75rem, 1.3rem + 2.1vw, 2.75rem);
+  }
+
+  h3 {
+    font-size: clamp(1.25rem, 1.1rem + 0.8vw, 1.625rem);
+  }
+
+  p,
+  li {
+    font-family: var(--font-body);
+    line-height: 1.65;
+  }
+
+  /* Visible focus treatment for every interactive control. */
+  :where(a, button, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-forest-sand);
+    outline-offset: 3px;
+    border-radius: 0.25rem;
+  }
+
+  /* Restrained motion; nothing essential depends on animation. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Component layer: shared visual vocabulary.
+ * ------------------------------------------------------------------ */
+@layer components {
+  /* Page shell: generous negative space, single-column editorial rhythm. */
+  .app-shell {
+    display: flex;
+    flex-direction: column;
+    min-height: 100svh;
+  }
+
+  /* Translucent surface card floating over the forest field. */
+  .surface-card {
+    background-color: color-mix(
+      in srgb,
+      var(--color-forest-dark) 78%,
+      transparent
+    );
+    border: 1px solid color-mix(in srgb, var(--color-forest-mid) 45%, transparent);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-surface);
+    backdrop-filter: blur(10px);
+  }
+
+  @supports not (backdrop-filter: blur(10px)) {
+    .surface-card {
+      background-color: var(--color-forest-dark);
+    }
+  }
+
+  /* Eyebrow / kicker line above headings. */
+  .kicker {
+    font-family: var(--font-body);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--color-forest-sand);
+  }
+
+  /* Portrait treatment: fixed crop discipline across breakpoints. */
+  .portrait-frame {
+    position: relative;
+    overflow: hidden;
+    border-radius: var(--radius-card);
+    border: 1px solid color-mix(in srgb, var(--color-forest-mid) 55%, transparent);
+    background-color: var(--color-forest-dark);
+  }
+
+  .portrait-frame img,
+  .portrait-placeholder {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 22%;
+    display: block;
+  }
+
+  /* Documentary vignette keeps text legible without hiding the face. */
+  .portrait-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      180deg,
+      transparent 55%,
+      color-mix(in srgb, var(--color-forest-deepest) 62%, transparent)
+    );
+    pointer-events: none;
+  }
+
+  /* Single restrained entrance; disabled under reduced-motion above. */
+  .rise-in {
+    animation: rise-in 0.7s ease-out both;
+  }
+
+  @keyframes rise-in {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  /* Skip link: invisible until focused. */
+  .skip-link {
+    position: absolute;
+    left: 1rem;
+    top: -3rem;
+    z-index: 60;
+    padding: 0.625rem 1rem;
+    background-color: var(--color-forest-sand);
+    color: var(--color-forest-deepest);
+    border-radius: 0.375rem;
+    font-weight: 700;
+    transition: top 0.15s ease-out;
+  }
+
+  .skip-link:focus {
+    top: 1rem;
+  }
 }
