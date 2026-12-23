@@ -50,3 +50,17 @@ async def client():
             transport=ASGITransport(app=app), base_url="http://test"
         ) as ac:
             yield ac
+
+
+@pytest.fixture
+async def harness():
+    """App plus client, exposing the app for state manipulation.
+
+    Used by race tests that swap the stub adapter for a delayed variant.
+    """
+    app = create_app()
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            yield app, ac
