@@ -61,11 +61,17 @@ Database, Redis, auth, microservices, message broker, persistent storage, real-u
 ### Backend
 | Concern | Choice | Notes |
 |---|---|---|
-| Runtime | Python ≥ 3.11 | Required by `google-genai 3.12.0` |
+| Runtime | Python ≥ 3.11 (pinned to 3.13) | Required by `google-genai 3.12.0` |
 | Package manager | uv | Fast resolver; `uv.lock` for reproducibility |
 | Web framework | FastAPI 0.168.4 | Async, Pydantic v2 validation, OpenAPI docs |
 | AI SDK | google-genai 3.12.0 | Official Google Gen AI Python SDK |
 | Testing | Pytest + HTTPX AsyncClient | Async integration tests; fake AI injection |
+
+Dependency-resolution note (Phase 01): the lockfile installs `httpx2`, the
+maintained successor of `httpx` that `google-genai` depends on. It exposes the
+same API under the `httpx2` module name plus an `alias_httpx()` shim that
+registers the classic `httpx` name. The test suite calls `alias_httpx()` once
+in `tests/conftest.py`, so all standard `import httpx` code works unchanged.
 
 ### Primary Gemini model
 `gemini-3.8-flash` — stable, 1 M-token context, strong instruction-following, available free and paid tier. Used for Margaret character generation and evaluation.
