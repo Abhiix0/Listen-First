@@ -1,15 +1,18 @@
 """Session orchestration service.
 
 Wires together the repository, memory engine, behaviour classifier,
-Gemini adapter, and domain logic.
+safety assessment, Gemini adapter, and domain logic.
 
-Phase 04 additions over Phase 03
+Phase 05 additions over Phase 04
 ---------------------------------
-- ``create_session`` seeds memory (persona facts) via ``memory.initialise_memory``.
-- ``add_turn`` builds the character prompt from live session memory before calling
-  the adapter, then updates memory and behaviour classification after commit.
-- ``_run_evaluation`` uses the real anonymised transcript.
-- Trainer hints populated from behaviour summary.
+- Pre-generation safety check runs before every character call.
+  ESCALATE outcome blocks generation and transitions ACTIVE → ESCALATED
+  atomically. AMBIGUOUS allows generation but surfaces the support affordance.
+- Margaret response policy signal (from behaviour.py) is appended to the
+  system prompt so her tone adapts to the communication pattern.
+- Consecutive-coercion automatic escalation after COERCION_THRESHOLD turns.
+- ``distress_flag`` in TrainerHints now reflects the current turn's safety
+  outcome.
 """
 
 from __future__ import annotations
@@ -19,9 +22,10 @@ import json
 import uuid
 from datetime import datetime, timezone
 
-from app.domain.enums import BehaviourCategory, MessageRole, SessionStatus
+from app.domain.enums import BehaviourCategory, MessageRole, SafetyOutcome, SessionStatus
 from app.domain.models import (
     EvaluationResult,
+    SafetyAssessment,
     SessionSnapshot,
     TrainerHints,
     TranscriptMessage,
@@ -39,6 +43,7 @@ from app.repository.session_store import (
 )
 from app.services import behaviour as behaviour_module
 from app.services import memory as memory_module
+from app.services import safety as safety_module
 from app.services.character import build_opening_message
 from app.services.gemini_adapter import GeminiAdapter
 
@@ -136,8 +141,13 @@ class SessionService:
     ) -> TurnResponse:
         """Submit a learner turn, generate Margaret's response, commit.
 
-        Implements the full reservation/commit/discard protocol; memory and
-        behaviour are updated only after the turn is fully committed.
+        Protocol (Phase 05 additions):
+        1–5. Atomic reservation (unchanged from Phase 03).
+        5b.  Pre-generation safety assessment (deterministic, no paid call).
+             ESCALATE → block generation, escalate session, return 409.
+        6.   Build system prompt with Margaret policy adaptation signal.
+        7.   Call adapter (no lock held).
+        8.   Commit, update memory, check consecutive coercion.
         """
         # Step 1–5: atomic reservation (raises on conflict/not-active).
         await self._store.reserve_turn(session_id, client_turn_id, text)
@@ -148,12 +158,23 @@ class SessionService:
             cached = self._store.get_cached_turn(session_obj, client_turn_id)
             if cached is None:
                 # Snapshot for prompt building (memory state at reservation time).
-                system_prompt = memory_module.build_character_prompt(session_obj, text)
+                # Also collect recent behaviour list for coercion check.
+                recent_behaviours = [
+                    m.behaviour
+                    for m in session_obj.transcript
+                    if m.behaviour is not None
+                ]
+                system_prompt_base = memory_module.build_character_prompt(
+                    session_obj, text
+                )
+                behaviour_dist = dict(session_obj.behaviour_summary.distribution)
 
         if cached is not None:
             snapshot = await self._store.get_snapshot(session_id)
             trainer_hints = (
-                _build_trainer_hints(snapshot) if snapshot.trainer_mode else None
+                _build_trainer_hints(snapshot, SafetyOutcome.CLEAR)
+                if snapshot.trainer_mode
+                else None
             )
             return TurnResponse(
                 turn_id=cached.turn_id,
@@ -165,11 +186,36 @@ class SessionService:
                 was_replay=True,
             )
 
+        # Step 5b: pre-generation safety assessment (zero paid calls).
+        safety_result = safety_module.assess_learner_text(text)
+
+        if safety_result.outcome == SafetyOutcome.ESCALATE:
+            # Release reservation so the slot does not leak.
+            await self._store.discard_turn(session_id, client_turn_id)
+            # Atomic ACTIVE → ESCALATED.
+            await self._store.escalate(
+                session_id,
+                reason="safety_auto: " + (safety_result.reason or ""),
+            )
+            # Raise SessionNotActiveError so the API layer returns 409 and the
+            # client reconciles via GET (which will now show ESCALATED status).
+            raise SessionNotActiveError(session_id)
+
+        # Step 5c: pre-classify behaviour (heuristic only, no paid call in
+        # the common case) so the policy signal can be added to the prompt.
+        behaviour_assessment = await behaviour_module.classify_behaviour_full(
+            text, self._adapter
+        )
+        policy_signal = behaviour_module.get_margaret_policy_signal(
+            behaviour_assessment.category
+        )
+        system_prompt = f"{system_prompt_base}\n\n{policy_signal}"
+
         # Step 6: call adapter (no lock held).
         try:
             margaret_text = await self._adapter.generate_margaret_response(
                 system_prompt=system_prompt,
-                history=[],  # history is already embedded in system_prompt
+                history=[],
                 learner_text=text,
             )
         except Exception as exc:
@@ -181,18 +227,12 @@ class SessionService:
         now = _utcnow()
         turn_id = f"turn_{uuid.uuid4()}"
 
-        # Classify behaviour before building the learner message so the
-        # TranscriptMessage carries the right value.
-        behaviour_category = await behaviour_module.classify_behaviour(
-            text, self._adapter
-        )
-
         learner_msg = TranscriptMessage(
             message_id=f"msg_{uuid.uuid4()}",
             role=MessageRole.LEARNER,
             text=text,
             timestamp=now,
-            behaviour=behaviour_category,
+            behaviour=behaviour_assessment.category,
         )
         margaret_msg = TranscriptMessage(
             message_id=f"msg_{uuid.uuid4()}",
@@ -209,22 +249,42 @@ class SessionService:
             margaret_message=margaret_msg,
         )
 
-        # Step 7: commit under lock; raises SessionNotActiveError / StaleTurnError
-        # if session was escalated/ended while the provider was running.
+        # Step 7: commit under lock.
         updated = await self._store.commit_turn(session_id, client_turn_id, result)
 
-        # Post-commit: update memory in the live session object.
-        # We re-acquire via _get_session_and_lock to access the mutable record.
+        # Post-commit: update memory.
         try:
             session_obj2, lock2 = await self._store._get_session_and_lock(session_id)
             async with lock2:
                 memory_module.update_after_turn(session_obj2, learner_msg)
         except Exception:
-            # Memory update failure is non-fatal; session proceeds normally.
+            pass
+
+        # Step 7b: check consecutive-coercion escalation with the updated list.
+        updated_behaviours = recent_behaviours + [behaviour_assessment.category]
+        if safety_module.check_consecutive_coercion(
+            behaviour_distribution=behaviour_dist,
+            recent_behaviours=updated_behaviours,
+        ):
+            try:
+                await self._store.escalate(
+                    session_id,
+                    reason="safety_auto_coercion: consecutive coercive turns",
+                )
+            except Exception:
+                # May already be escalated/completed; non-fatal.
+                pass
+
+        # Refresh snapshot after possible coercion escalation.
+        try:
+            updated = await self._store.get_snapshot(session_id)
+        except Exception:
             pass
 
         trainer_hints = (
-            _build_trainer_hints(updated) if updated.trainer_mode else None
+            _build_trainer_hints(updated, safety_result.outcome)
+            if updated.trainer_mode
+            else None
         )
         return TurnResponse(
             turn_id=turn_id,
@@ -306,8 +366,11 @@ class SessionService:
 # ---------------------------------------------------------------------------
 
 
-def _build_trainer_hints(snapshot: SessionSnapshot) -> TrainerHints:
-    """Populate trainer hints from committed behaviour summary."""
+def _build_trainer_hints(
+    snapshot: SessionSnapshot,
+    safety_outcome: SafetyOutcome = SafetyOutcome.CLEAR,
+) -> TrainerHints:
+    """Populate trainer hints from committed behaviour summary and safety outcome."""
     current = snapshot.behaviour_summary.current
     dist = snapshot.behaviour_summary.distribution
 
@@ -334,9 +397,13 @@ def _build_trainer_hints(snapshot: SessionSnapshot) -> TrainerHints:
     else:
         coaching_note = ""
 
+    # distress_flag reflects the current-turn safety assessment, NOT a
+    # clinical diagnosis. It is a training affordance only.
+    distress_flag = safety_outcome in (SafetyOutcome.AMBIGUOUS, SafetyOutcome.ESCALATE)
+
     return TrainerHints(
         margaret_state=margaret_state,
-        distress_flag=False,  # Phase 05 safety module populates this
+        distress_flag=distress_flag,
         escalation_recommended=escalation_recommended,
         coaching_note=coaching_note,
     )
