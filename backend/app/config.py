@@ -37,6 +37,52 @@ class Settings(BaseSettings):
         default="gemini-3.8-flash",
         description="Gemini model identifier used for character and evaluation calls.",
     )
+    gemini_timeout_seconds: float = Field(
+        default=20.0,
+        description="Per-call provider timeout. Calls that exceed it fail typed, never hang.",
+    )
+    gemini_max_retries: int = Field(
+        default=1,
+        description=(
+            "Retries for unambiguously transient provider errors only "
+            "(timeouts, 5xx/rate style signals). Auth/config failures never retry."
+        ),
+    )
+    gemini_max_output_tokens: int = Field(
+        default=200,
+        description="Output token bound for Margaret replies (voice-length responses).",
+    )
+    margaret_max_chars: int = Field(
+        default=600,
+        description="Hard character bound applied to Margaret reply text after sanitisation.",
+    )
+
+    # ── Memory engine bounds ──────────────────────────────────────────────────
+    memory_history_messages: int = Field(
+        default=20,
+        description="Verbatim transcript messages carried into every character prompt.",
+    )
+    memory_summary_max_chars: int = Field(
+        default=1200,
+        description="Character cap for the compact conversation summary.",
+    )
+    memory_prompt_char_budget: int = Field(
+        default=9000,
+        description=(
+            "Total character budget for the assembled character prompt; the "
+            "recent-history window shrinks (oldest first) to stay inside it, "
+            "always reserving room for persona policy and the latest message."
+        ),
+    )
+
+    # ── Offline development switch ───────────────────────────────────────────
+    allow_stub: bool = Field(
+        default=False,
+        description=(
+            "MARGARET_ALLOW_STUB=1 opts into the clearly labelled offline stub "
+            "adapter. Live mode (default) fails fast when GEMINI_API_KEY is absent."
+        ),
+    )
 
     # ── CORS ─────────────────────────────────────────────────────────────────
     cors_origin: str = Field(
