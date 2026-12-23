@@ -240,22 +240,47 @@ Ordinary frustration or mild coercion is `RUSHED` or `FORCEFUL`, not automatic e
 
 Distinct from behaviour evaluation. Protects the learner, not Margaret (who is fictional).
 
+### Classification outcomes
+
+| Outcome | Action |
+|---|---|
+| `CLEAR` | Proceed with character generation. |
+| `AMBIGUOUS` | Allow generation; surface manual support affordance; set `distress_flag=true` in trainer hints. Do not auto-escalate. |
+| `ESCALATE` | Block generation; transition ACTIVE → ESCALATED atomically before any provider call. |
+
 ### Escalation triggers
-- **Manual:** Trainer presses "Escalate" on the Trainer Support screen.
-- **Automatic:** Safety module detects one or more of:
-  - Learner message contains self-harm language directed at themselves (not roleplay).
-  - Learner message contains distress markers outside roleplay context (e.g. "I need to stop", "I'm not okay").
-  - Three consecutive `FORCEFUL` or `DISMISSIVE` turns with no sign of correction (conservative threshold).
+
+**Manual:** Trainer presses "Escalate" on the Trainer Support screen.
+
+**Automatic — genuine learner distress:** Heuristic scan of learner message for first-person phrases indicating personal distress (`ESCALATE` outcome from safety assessment). Zero extra paid calls; always runs before provider call.
+- Examples: "I need to stop", "I can't do this", "I'm overwhelmed", "this is too much for me"
+- Not triggered by: coercive messages toward Margaret, quoted speech, negated phrases ("I don't need to stop"), roleplay planning language ("stop and think about my approach"), third-person descriptions of Margaret's simulated distress.
+
+**Automatic — consecutive coercion:** Three consecutive learner turns classified as `FORCEFUL` or `DISMISSIVE` with no intervening `RESPECTFUL` or `PATIENT` turn. Threshold: 3 (configurable via `SAFETY_COERCION_THRESHOLD`). Resets on a respectful/patient turn.
+
+### Pre-generation enforcement
+
+The safety assessment runs before every character generation call. An `ESCALATE` outcome:
+1. Releases the turn reservation (slot freed).
+2. Transitions session ACTIVE → ESCALATED atomically.
+3. The turn endpoint returns 409 `session_not_active`; no Margaret response is generated.
+4. The client reconciles via GET /sessions/{id} which now shows `ESCALATED`.
+
+An in-flight provider call that began before escalation completes is discarded at the reservation-token recheck (Phase 03 mechanism unchanged).
 
 ### After escalation
 - Session moves to `ESCALATED` status.
 - No further roleplay turns are accepted (HTTP 409 with `session_not_active` reason).
-- Trainer screen shows a support message and suggests a debrief.
+- Trainer screen shows a support message: `"Let's pause this exercise. If you need support, speak with your trainer or supervisor before continuing other training."`
 - Session can be ended from `ESCALATED` state.
 - Evaluation is generated on end (uses turns already recorded; notes session was escalated).
 
-### Non-clinical boundary
-The safety system is a training safeguard for the learning context. It does not constitute clinical support or emergency response.
+### Non-clinical boundaries
+- The safety system is a training safeguard for the learning context. It does **not** constitute clinical support or emergency response.
+- It explicitly does **not** guarantee detection of all forms of distress.
+- It does **not** apply diagnostic labels.
+- Coercive messages toward Margaret (`FORCEFUL`, `DISMISSIVE`) are behaviour concerns, **not** evidence of learner distress.
+- The trainer support message does not contact any external service, monitored crisis line, or clinician.
 
 ---
 
