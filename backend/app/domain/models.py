@@ -160,6 +160,29 @@ class TrainerHints(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Memory: provenance-aware structured facts
+# ---------------------------------------------------------------------------
+
+
+class FactRecord(BaseModel):
+    """One structured memory entry with explicit provenance.
+
+    ``origin`` distinguishes fixed persona truth ("persona") from something a
+    learner stated about themselves in this session ("learner"). Facts about
+    Margaret are persona-sourced only: statements made by the learner about
+    Margaret never become resident facts, and model-generated text is never
+    harvested into memory at all.
+    """
+
+    model_config = _UTC_MODEL_CONFIG
+
+    key: str = Field(min_length=1, max_length=64)
+    value: str = Field(min_length=1, max_length=200)
+    origin: str  # "persona" | "learner"
+    source_message_id: str | None = None  # None only for persona facts
+
+
+# ---------------------------------------------------------------------------
 # BehaviourSummary
 # ---------------------------------------------------------------------------
 
@@ -212,8 +235,8 @@ class Session:
         "escalation",
         "evaluation",
         "evaluation_error",
-        "structured_facts",
-        "compact_summary",
+        "fact_records",
+        "memory_summary",
         "_pending_client_turn_id",
     )
 
@@ -237,8 +260,8 @@ class Session:
         self.escalation: EscalationMeta | None = None
         self.evaluation: EvaluationResult | None = None
         self.evaluation_error: str | None = None
-        self.structured_facts: dict[str, str] = {}
-        self.compact_summary: str = ""
+        self.fact_records: list["FactRecord"] = []
+        self.memory_summary: str = ""
         self._pending_client_turn_id: str | None = None
 
     def snapshot(self) -> "SessionSnapshot":
