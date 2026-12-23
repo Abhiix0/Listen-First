@@ -6,21 +6,26 @@ import { Portrait } from "../components/Portrait";
 import { ResponsiveContainer } from "../components/ResponsiveContainer";
 import { Section } from "../components/Section";
 import { StatusNotice } from "../components/StatusNotice";
-import { beginConversation } from "../integration/conversation";
 
 /**
  * Screen 2 — scenario briefing and consent-centred objectives.
+ *
+ * "Begin Conversation" delegates to the app-provided boundary callback. When
+ * the boundary reports failure, the screen says so; it never fabricates a
+ * session or a Margaret reply.
  */
-export function BriefingScreen({ onBack }: { onBack: () => void }) {
-  const [unavailableReason, setUnavailableReason] = useState<string | null>(
-    null,
-  );
+export function BriefingScreen({
+  onBack,
+  onBegin,
+}: {
+  onBack: () => void;
+  onBegin: () => Promise<boolean>;
+}) {
+  const [beginFailed, setBeginFailed] = useState(false);
 
   async function handleBegin() {
-    const result = await beginConversation();
-    if (!result.available) {
-      setUnavailableReason(result.reason);
-    }
+    const started = await onBegin();
+    setBeginFailed(!started);
   }
 
   return (
@@ -96,9 +101,13 @@ export function BriefingScreen({ onBack }: { onBack: () => void }) {
             </StatusNotice>
           </div>
 
-          {unavailableReason && (
+          {beginFailed && (
             <div className="mb-6" role="status">
-              <StatusNotice>{unavailableReason}</StatusNotice>
+              <StatusNotice>
+                The conversation could not be started — the session server
+                could not be reached, so nothing was created on your behalf.
+                You can try again in a moment.
+              </StatusNotice>
             </div>
           )}
 

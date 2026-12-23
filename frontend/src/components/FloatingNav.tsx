@@ -1,6 +1,6 @@
 import { CircleSlash2 } from "lucide-react";
 
-export type ScreenId = "welcome" | "briefing";
+export type ScreenId = "welcome" | "briefing" | "session";
 
 type NavItem = {
   id: ScreenId;
@@ -23,17 +23,12 @@ type NavItem = {
 const ITEMS: NavItem[] = [
   { id: "welcome", label: "Welcome", available: true },
   { id: "briefing", label: "Briefing", available: true },
-  {
-    id: "conversation",
-    label: "Conversation",
-    available: false,
-    note: "Opens once the live conversation phase is connected.",
-  },
+  { id: "session", label: "Conversation", available: true },
   {
     id: "feedback",
     label: "Feedback",
     available: false,
-    note: "Available after a conversation has finished.",
+    note: "Available after a conversation finishes; the session screen shows its ending status meanwhile.",
   },
 ];
 

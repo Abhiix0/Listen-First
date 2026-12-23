@@ -1,21 +1,28 @@
+import { api } from "../api/client";
+import type { CreateSessionResponseDto } from "../types/api";
+
 /**
  * Integration boundary for starting a conversation session.
  *
  * The backend (POST /api/v1/sessions) is the sole authority for session
- * state. The frontend never fabricates a session. Phase 03 wires this
- * module to the real request; until then it reports honestly that the
- * capability is unavailable so no screen can fake a live conversation.
+ * state. The frontend never fabricates a session; this module performs the
+ * single create call and reports typed outcomes so screens stay honest.
  */
 
 export type BeginConversationResult =
-  | { available: true }
+  | { available: true; session: CreateSessionResponseDto }
   | { available: false; reason: string };
 
 export async function beginConversation(): Promise<BeginConversationResult> {
-  return {
-    available: false,
-    reason:
-      "The live conversation is not connected in this build yet. It opens " +
-      "when the simulation phase is wired to the backend.",
-  };
+  try {
+    const session = await api.createSession();
+    return { available: true, session };
+  } catch {
+    return {
+      available: false,
+      reason:
+        "The session server could not be reached, so the conversation has " +
+        "not started. Nothing was created on your behalf.",
+    };
+  }
 }
