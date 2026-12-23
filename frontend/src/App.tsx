@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { FloatingNav, type ScreenId } from "./components/FloatingNav";
 import { BriefingScreen } from "./screens/BriefingScreen";
-import { SessionScreen } from "./screens/SessionScreen";
+import { SimulationScreen } from "./screens/SimulationScreen";
 import { WelcomeScreen } from "./screens/WelcomeScreen";
 import { beginConversation } from "./integration/conversation";
 import { readStoredSessionId } from "./session/sessionStore";
@@ -9,11 +9,9 @@ import { readStoredSessionId } from "./session/sessionStore";
 /**
  * Screen shell: skip link, floating navigation, active screen.
  *
- * Screens are swapped by state (no router dependency in the prototype). On
- * navigation, focus moves to the incoming screen's main landmark so keyboard
- * and screen-reader users land somewhere meaningful. The only persisted
- * value is the opaque server session id, used to offer resuming — the
- * authoritative snapshot still comes from the backend on load.
+ * Phase 06: SessionScreen replaced by SimulationScreen (cinematic layout +
+ * voice). The nav ScreenId "session" maps to SimulationScreen.
+ * SessionScreen is kept in the codebase for its existing tests.
  */
 export default function App() {
   const [screen, setScreen] = useState<ScreenId>("welcome");
@@ -59,7 +57,7 @@ export default function App() {
         />
       )}
       {screen === "session" && (
-        <SessionScreen
+        <SimulationScreen
           sessionId={sessionId}
           onSessionStarted={handleSessionStarted}
         />
