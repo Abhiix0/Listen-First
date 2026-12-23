@@ -28,9 +28,11 @@ from app.domain.models import (
 from app.repository.session_store import (
     CapacityExceededError,
     ConcurrentTurnConflictError,
+    ProviderUnavailableError,
     SessionAlreadyCompletedError,
     SessionNotActiveError,
     SessionNotFoundError,
+    StaleTurnError,
     TurnIdConflictError,
     TurnInProgressError,
 )
@@ -93,10 +95,25 @@ async def create_session(
     service: SessionService = Depends(_get_service),
     request_id: str = Depends(_request_id),
 ) -> JSONResponse:
-    snapshot = await service.create_session(
-        learner_name=body.learner_name,
-        trainer_mode=body.trainer_mode,
-    )
+    try:
+        snapshot = await service.create_session(
+            learner_name=body.learner_name,
+            trainer_mode=body.trainer_mode,
+        )
+    except CapacityExceededError:
+        return _error(
+            429,
+            ErrorCode.CAPACITY_EXCEEDED,
+            "Session capacity is reached. Try again shortly.",
+            request_id,
+        )
+    except ProviderUnavailableError:
+        return _error(
+            503,
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "The session could not be initialised. Retry shortly.",
+            request_id,
+        )
     opening = snapshot.transcript[0]
     return JSONResponse(
         status_code=201,
@@ -110,6 +127,7 @@ async def create_session(
                 "role": opening.role.value,
                 "text": opening.text,
                 "timestamp": _fmt_dt(opening.timestamp),
+                "behaviour": None,
             },
         },
         headers={"X-Request-ID": request_id},
@@ -218,6 +236,21 @@ async def add_turn(
         return _error(409, ErrorCode.TURN_ID_CONFLICT,
                       "This turn ID was already used with different text.",
                       request_id)
+    except StaleTurnError:
+        # The reservation was released (support/end won the race) and the
+        # late provider response was discarded. Reconcile via GET.
+        return _error(409, ErrorCode.SESSION_NOT_ACTIVE,
+                      "Session state changed while the turn was processing; "
+                      "the response was discarded. Reload the session.",
+                      request_id)
+    except ProviderUnavailableError as exc:
+        return _error(
+            503,
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "The conversation provider failed. Retrying with the same turn "
+            "ID is safe and starts a fresh attempt.",
+            request_id,
+        )
 
     lm = result.learner_message
     mm = result.margaret_message

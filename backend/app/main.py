@@ -20,10 +20,15 @@ origins are intentionally not used.
 
 from __future__ import annotations
 
+import uuid
+
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.router import router as v1_router
 from app.config import settings
@@ -70,7 +75,55 @@ def create_app() -> FastAPI:
 
     app.include_router(v1_router)
 
+    _register_error_envelopes(app)
+
     return app
+
+
+def _register_error_envelopes(app: FastAPI) -> None:
+    """Typed error envelopes for validation and unmatched API routes.
+
+    Keeps every failure shape consistent with api-contract.md; raw exception
+    text or prompt data never reaches a client.
+    """
+
+    def _envelope(request: Request, status_code: int, code: str, message: str):
+        request_id = request.headers.get("X-Request-ID") or f"req_{uuid.uuid4()}"
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "error": {
+                    "code": code,
+                    "message": message,
+                    "request_id": request_id,
+                }
+            },
+            headers={"X-Request-ID": request_id},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(request: Request, exc: RequestValidationError):
+        return _envelope(
+            request,
+            422,
+            "validation_error",
+            "The request body failed validation.",
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(request: Request, exc: StarletteHTTPException):
+        # Only normalise errors inside the versioned API surface; the docs
+        # routes keep their standard behaviour.
+        if not request.url.path.startswith("/api/"):
+            return JSONResponse(status_code=exc.status_code,
+                                content={"detail": exc.detail})
+        code = "session_not_found" if exc.status_code == 404 else "api_error"
+        message = (
+            "Unknown API path or method."
+            if exc.status_code in (404, 405)
+            else "The request could not be completed."
+        )
+        return _envelope(request, exc.status_code, code, message)
 
 
 app = create_app()
