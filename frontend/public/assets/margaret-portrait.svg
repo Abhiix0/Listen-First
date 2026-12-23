@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 1200" role="img" aria-label="Placeholder portrait graphic standing in for the fictional resident Margaret until a licensed original portrait is produced.">
+  <!--
+    PLACEHOLDER ASSET — not a depiction of Margaret.
+    Original vector work created inside this repository. Replaces no licensed
+    photograph; see PROVENANCE.md next to this file.
+  -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#17443A"/>
+      <stop offset="1" stop-color="#092B28"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0.2" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#78917A" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#092B28" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.32" r="0.55">
+      <stop offset="0" stop-color="#C6A77B" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#092B28" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="960" height="1200" fill="url(#bg)"/>
+  <rect width="960" height="1200" fill="url(#light)"/>
+
+  <!-- Seated figure silhouette: dignified posture, hands folded. -->
+  <g fill="#0d2f2b" opacity="0.92">
+    <ellipse cx="480" cy="315" rx="150" ry="170"/>
+    <path d="M480 470c-150 0-255 95-285 250l-40 480h650l-40-480c-30-155-135-250-285-250z"/>
+    <rect x="330" y="960" width="300" height="240" rx="24"/>
+  </g>
+
+  <!-- Soft key light on the face area. -->
+  <ellipse cx="480" cy="300" rx="210" ry="230" fill="url(#glow)"/>
+
+  <!-- Armchair suggestion behind the figure. -->
+  <g stroke="#78917A" stroke-opacity="0.4" stroke-width="10" fill="none" stroke-linecap="round">
+    <path d="M180 640v460a60 60 0 0 0 60 60"/>
+    <path d="M780 640v460a60 60 0 0 1-60 60"/>
+    <path d="M200 700h560"/>
+  </g>
+
+  <!-- Window light streaks, documentary mood. -->
+  <g stroke="#EAE8DC" stroke-opacity="0.16" stroke-width="26" stroke-linecap="round">
+    <path d="M690 80l160 340"/>
+    <path d="M760 40l150 320"/>
+  </g>
+
+  <!-- Baseline vignette. -->
+  <rect y="860" width="960" height="340" fill="#092B28" opacity="0.55"/>
+
+  <text x="480" y="1130" text-anchor="middle"
+        font-family="Georgia, serif" font-size="44" fill="#EAE8DC" opacity="0.85">
+    Portrait placeholder — awaiting licensed original artwork
+  </text>
+</svg>
