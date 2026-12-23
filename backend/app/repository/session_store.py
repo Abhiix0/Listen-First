@@ -78,6 +78,27 @@ class CapacityExceededError(Exception):
     code = "capacity_exceeded"
 
 
+class ProviderUnavailableError(Exception):
+    """Raised when the configured conversation provider fails.
+
+    Retryable: the caller may retry with the SAME client_turn_id, which
+    starts a fresh attempt (a failed turn is never cached as a result).
+    """
+
+    code = "provider_unavailable"
+
+
+class StaleTurnError(Exception):
+    """Raised when a turn's reservation token no longer owns the slot.
+
+    Occurs when escalation/end released the pending slot while the provider
+    call was in flight, or when the slot was re-reserved after a failure.
+    The late response must be discarded; the client reconciles via GET.
+    """
+
+    code = "turn_stale"
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -115,6 +136,16 @@ class SessionStore:
     def _is_expired(self, session: Session) -> bool:
         elapsed = (self._clock() - session.last_activity_at).total_seconds()
         return elapsed > SESSION_IDLE_SECONDS
+
+    @staticmethod
+    def _release_pending(session: Session) -> None:
+        """Drop the in-flight turn reservation without touching committed
+        replay results (those stay cached for idempotent replays)."""
+        if session._pending_client_turn_id is not None:
+            pending_id = session._pending_client_turn_id
+            if session.turn_cache.get(pending_id) == _PENDING_SENTINEL:
+                session.turn_cache.pop(pending_id, None)
+            session._pending_client_turn_id = None
 
     async def _expire_idle(self) -> None:
         """Remove expired sessions.  Called lazily; never during session I/O."""
@@ -273,13 +304,22 @@ class SessionStore:
         """
         session, lock = await self._get_session_and_lock(session_id)
         async with lock:
-            # State may have changed while Gemini was running.
+            # State may have changed while the provider call was running.
             if session.status != SessionStatus.ACTIVE:
                 # Release the pending marker so the slot doesn't leak.
                 session.turn_cache.pop(client_turn_id, None)
                 if session._pending_client_turn_id == client_turn_id:
                     session._pending_client_turn_id = None
                 raise SessionNotActiveError(session_id)
+
+            # Reservation token recheck: this turn must still own the pending
+            # slot. Escalate/end release the slot, so a late response whose
+            # token no longer matches is discarded instead of written.
+            if (
+                session.turn_cache.get(client_turn_id) != _PENDING_SENTINEL
+                or session._pending_client_turn_id != client_turn_id
+            ):
+                raise StaleTurnError(client_turn_id)
 
             session.transcript.append(result.learner_message)
             session.transcript.append(result.margaret_message)
@@ -333,6 +373,9 @@ class SessionStore:
                 return session.snapshot()
             if session.status == SessionStatus.COMPLETED:
                 raise SessionAlreadyCompletedError(session_id)
+            # Release any in-flight reservation so a late provider response
+            # fails its token recheck and is discarded.
+            self._release_pending(session)
             session.status = SessionStatus.ESCALATED
             session.escalation = EscalationMeta(
                 escalated_at=self._clock(),
@@ -353,6 +396,8 @@ class SessionStore:
         async with lock:
             if session.status == SessionStatus.COMPLETED:
                 return session.snapshot()
+            # Release any in-flight reservation (same rationale as escalate).
+            self._release_pending(session)
             session.status = SessionStatus.COMPLETED
             session.last_activity_at = self._clock()
             return session.snapshot()

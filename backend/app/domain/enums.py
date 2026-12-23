@@ -69,5 +69,6 @@ class ErrorCode(str, Enum):
     # 422
     VALIDATION_ERROR = "validation_error"
 
-    # 503
-    GEMINI_UNAVAILABLE = "gemini_unavailable"
+    # 429 / 503 — capacity and provider availability
+    CAPACITY_EXCEEDED = "capacity_exceeded"
+    PROVIDER_UNAVAILABLE = "provider_unavailable"

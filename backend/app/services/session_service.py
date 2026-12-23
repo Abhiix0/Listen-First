@@ -34,6 +34,7 @@ from app.domain.models import (
     DimensionScore,
 )
 from app.repository.session_store import (
+    ProviderUnavailableError,
     SessionNotActiveError,
     SessionStore,
     TurnInProgressError,
@@ -164,17 +165,23 @@ class SessionService:
                 was_replay=True,
             )
 
-        # Step 6: call adapter (no lock held).
+        # Step 6: call adapter (no lock held). STUB adapter in this phase;
+        # the real Gemini provider is wired in Phase 04.
         try:
             margaret_text = await self._adapter.generate_margaret_response(
-                system_prompt="",  # Phase 03 builds this via memory.py
-                history=[],        # Phase 03 builds this from session history
+                system_prompt="",  # Phase 04 builds this via memory.py
+                history=[],        # Phase 04 builds this from session history
                 learner_text=text,
             )
-        except Exception:
-            # Discard reservation so the slot doesn't leak.
+        except Exception as exc:
+            # Deterministic failure recovery: release the reservation so the
+            # SAME client_turn_id can retry as a fresh logical attempt. A
+            # failed turn is never cached, so retry cannot replay an error
+            # as if it were a committed turn result.
             await self._store.discard_turn(session_id, client_turn_id)
-            raise
+            raise ProviderUnavailableError(
+                f"Conversation provider failed; retry the same turn id. ({exc})"
+            ) from exc
 
         now = _utcnow()
         turn_id = f"turn_{uuid.uuid4()}"

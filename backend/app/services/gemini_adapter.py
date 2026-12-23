@@ -1,12 +1,10 @@
-"""Gemini adapter protocol and fake implementation.
+"""Gemini adapter protocol plus the labelled test/dev stub.
 
 ``GeminiAdapter`` is the injection boundary between application logic and
-the Gemini API.  All tests use ``FakeGeminiAdapter``; ``RealGeminiAdapter``
-is wired in Phase 03 when a valid ``GEMINI_API_KEY`` is present.
-
-The protocol deliberately keeps the interface narrow so the fake remains
-trivially correct and the real adapter can be swapped without touching
-service code.
+the conversation provider. The only implementation in this phase is
+``FakeGeminiAdapter`` — an explicitly labelled deterministic STUB used by
+tests and offline development. The real ``google-genai`` provider is wired
+in Phase 04 behind ``GEMINI_API_KEY``.
 """
 
 from __future__ import annotations
@@ -64,9 +62,12 @@ class GeminiAdapter(Protocol):
 
 
 class FakeGeminiAdapter:
-    """Deterministic test double for GeminiAdapter.
+    """STUB — deterministic test/development adapter. Not Gemini output.
 
-    Returns canned, configurable responses.  No network calls, no API key.
+    Returns canned, configurable responses so the API plumbing, lifecycle
+    and race semantics can be exercised offline. The production Gemini
+    adapter is introduced in Phase 04; nothing in this class should ever be
+    presented as model-generated conversation.
     """
 
     def __init__(
