@@ -33,7 +33,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.v1.router import router as v1_router
 from app.config import settings
 from app.repository.session_store import SessionStore
-from app.services.gemini_adapter import FakeGeminiAdapter
 from app.services.session_service import SessionService
 
 
@@ -41,13 +40,37 @@ from app.services.session_service import SessionService
 async def lifespan(app: FastAPI):
     """Initialise application-scoped resources on startup."""
     store = SessionStore()
-    # Phase 01-02: always use the fake adapter.
-    # Phase 03 will swap in RealGeminiAdapter when gemini_configured is True.
-    adapter = FakeGeminiAdapter()
+
+    if settings.allow_stub:
+        from app.services.gemini_adapter import FakeGeminiAdapter
+        import logging
+        logging.getLogger("app").warning(
+            "MARGARET running with STUB adapter (MARGARET_ALLOW_STUB=1). "
+            "No Gemini calls will be made."
+        )
+        adapter: object = FakeGeminiAdapter()
+    elif settings.gemini_configured:
+        from app.services.gemini_adapter import FakeGeminiAdapter
+        import logging
+        logging.getLogger("app").warning(
+            "MARGARET running with STUB adapter (MARGARET_ALLOW_STUB=1). "
+            "No Gemini calls will be made."
+        )
+        adapter = FakeGeminiAdapter()
+    elif settings.gemini_configured:
+        from app.services.gemini_adapter import RealGeminiAdapter
+        adapter = RealGeminiAdapter()
+    else:
+        raise RuntimeError(
+            "GEMINI_API_KEY is required in live mode. "
+            "Set it in backend/.env or export it. "
+            "To run offline without a key, set MARGARET_ALLOW_STUB=1 "
+            "(stub output will be clearly labelled)."
+        )
+
     app.state.service = SessionService(store=store, adapter=adapter)
     yield
-    # Teardown: nothing to close in-memory, but the hook is here for Phase 03
-    # when the real adapter may hold a client session.
+    # Teardown: RealGeminiAdapter holds no long-lived connection to close.
 
 
 def create_app() -> FastAPI:

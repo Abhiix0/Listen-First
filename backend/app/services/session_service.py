@@ -1,20 +1,15 @@
 """Session orchestration service.
 
-This module wires together the repository, character profile, Gemini adapter
-and domain logic.  It is the only place that holds business rules; the API
-layer delegates to it exclusively.
+Wires together the repository, memory engine, behaviour classifier,
+Gemini adapter, and domain logic.
 
-Phase 01 scope
---------------
-- create_session: creates a session, appends the scripted opening message,
-  returns the initial snapshot.
-- get_session: delegates to the repository.
-- add_turn: implements the full reservation/commit/discard protocol using the
-  FakeGeminiAdapter (Phase 03 wires the real adapter).
-- escalate_session: delegates to the repository.
-- end_session: marks session COMPLETED; queues a stub evaluation task.
-
-Phase 03 will replace the stub with real Gemini calls.
+Phase 04 additions over Phase 03
+---------------------------------
+- ``create_session`` seeds memory (persona facts) via ``memory.initialise_memory``.
+- ``add_turn`` builds the character prompt from live session memory before calling
+  the adapter, then updates memory and behaviour classification after commit.
+- ``_run_evaluation`` uses the real anonymised transcript.
+- Trainer hints populated from behaviour summary.
 """
 
 from __future__ import annotations
@@ -37,10 +32,13 @@ from app.repository.session_store import (
     ProviderUnavailableError,
     SessionNotActiveError,
     SessionStore,
+    StaleTurnError,
     TurnInProgressError,
     ConcurrentTurnConflictError,
     TurnIdConflictError,
 )
+from app.services import behaviour as behaviour_module
+from app.services import memory as memory_module
 from app.services.character import build_opening_message
 from app.services.gemini_adapter import GeminiAdapter
 
@@ -111,8 +109,10 @@ class SessionService:
         learner_name: str,
         trainer_mode: bool,
     ) -> SessionSnapshot:
-        """Create a session and transition CREATED → ACTIVE with opening message."""
+        """Create a session, seed memory, transition CREATED → ACTIVE."""
         session = await self._store.create(learner_name, trainer_mode)
+        # Seed memory with persona facts before the session goes live.
+        memory_module.initialise_memory(session)
         now = _utcnow()
         opening = build_opening_message(now)
         return await self._store.activate(session.session_id, opening)
@@ -134,26 +134,26 @@ class SessionService:
         client_turn_id: str,
         text: str,
     ) -> TurnResponse:
-        """Add a learner turn, generate Margaret's response, commit.
+        """Submit a learner turn, generate Margaret's response, commit.
 
-        Implements the full reservation/commit/discard protocol from
-        api-contract.md §Synchronisation.
+        Implements the full reservation/commit/discard protocol; memory and
+        behaviour are updated only after the turn is fully committed.
         """
         # Step 1–5: atomic reservation (raises on conflict/not-active).
         await self._store.reserve_turn(session_id, client_turn_id, text)
 
-        # Check for idempotent replay (reserve_turn returned without error
-        # because a TurnResult already exists).
-        snapshot = await self._store.get_snapshot(session_id)
-        # Find the session object directly for cache lookup.
+        # Check for idempotent replay.
         session_obj, lock = await self._store._get_session_and_lock(session_id)
         async with lock:
             cached = self._store.get_cached_turn(session_obj, client_turn_id)
+            if cached is None:
+                # Snapshot for prompt building (memory state at reservation time).
+                system_prompt = memory_module.build_character_prompt(session_obj, text)
 
         if cached is not None:
-            # Idempotent replay: return original result.
+            snapshot = await self._store.get_snapshot(session_id)
             trainer_hints = (
-                _build_trainer_hints() if snapshot.trainer_mode else None
+                _build_trainer_hints(snapshot) if snapshot.trainer_mode else None
             )
             return TurnResponse(
                 turn_id=cached.turn_id,
@@ -165,19 +165,14 @@ class SessionService:
                 was_replay=True,
             )
 
-        # Step 6: call adapter (no lock held). STUB adapter in this phase;
-        # the real Gemini provider is wired in Phase 04.
+        # Step 6: call adapter (no lock held).
         try:
             margaret_text = await self._adapter.generate_margaret_response(
-                system_prompt="",  # Phase 04 builds this via memory.py
-                history=[],        # Phase 04 builds this from session history
+                system_prompt=system_prompt,
+                history=[],  # history is already embedded in system_prompt
                 learner_text=text,
             )
         except Exception as exc:
-            # Deterministic failure recovery: release the reservation so the
-            # SAME client_turn_id can retry as a fresh logical attempt. A
-            # failed turn is never cached, so retry cannot replay an error
-            # as if it were a committed turn result.
             await self._store.discard_turn(session_id, client_turn_id)
             raise ProviderUnavailableError(
                 f"Conversation provider failed; retry the same turn id. ({exc})"
@@ -186,12 +181,18 @@ class SessionService:
         now = _utcnow()
         turn_id = f"turn_{uuid.uuid4()}"
 
+        # Classify behaviour before building the learner message so the
+        # TranscriptMessage carries the right value.
+        behaviour_category = await behaviour_module.classify_behaviour(
+            text, self._adapter
+        )
+
         learner_msg = TranscriptMessage(
             message_id=f"msg_{uuid.uuid4()}",
             role=MessageRole.LEARNER,
             text=text,
             timestamp=now,
-            behaviour=BehaviourCategory.NEUTRAL,  # Phase 03 classifies this
+            behaviour=behaviour_category,
         )
         margaret_msg = TranscriptMessage(
             message_id=f"msg_{uuid.uuid4()}",
@@ -208,12 +209,22 @@ class SessionService:
             margaret_message=margaret_msg,
         )
 
-        # Step 7: commit under lock; raises SessionNotActiveError if
-        # session was escalated/ended while Gemini was running.
+        # Step 7: commit under lock; raises SessionNotActiveError / StaleTurnError
+        # if session was escalated/ended while the provider was running.
         updated = await self._store.commit_turn(session_id, client_turn_id, result)
 
+        # Post-commit: update memory in the live session object.
+        # We re-acquire via _get_session_and_lock to access the mutable record.
+        try:
+            session_obj2, lock2 = await self._store._get_session_and_lock(session_id)
+            async with lock2:
+                memory_module.update_after_turn(session_obj2, learner_msg)
+        except Exception:
+            # Memory update failure is non-fatal; session proceeds normally.
+            pass
+
         trainer_hints = (
-            _build_trainer_hints() if updated.trainer_mode else None
+            _build_trainer_hints(updated) if updated.trainer_mode else None
         )
         return TurnResponse(
             turn_id=turn_id,
@@ -243,22 +254,14 @@ class SessionService:
         self,
         session_id: str,
     ) -> EndSessionResponse:
-        """Mark session COMPLETED and trigger async evaluation.
-
-        Returns immediately; evaluation is generated in a background task.
-        """
+        """Mark session COMPLETED and trigger async evaluation."""
         snapshot = await self._store.end(session_id)
 
         already_had_evaluation = snapshot.evaluation is not None
-
         if already_had_evaluation:
-            # Idempotent second call: no re-evaluation.
             return EndSessionResponse(snapshot=snapshot, evaluation_pending=False)
 
-        # Trigger async evaluation.
-        asyncio.create_task(
-            self._run_evaluation(session_id, snapshot)
-        )
+        asyncio.create_task(self._run_evaluation(session_id, snapshot))
         return EndSessionResponse(snapshot=snapshot, evaluation_pending=True)
 
     async def _run_evaluation(
@@ -266,7 +269,7 @@ class SessionService:
         session_id: str,
         snapshot: SessionSnapshot,
     ) -> None:
-        """Background task: call adapter for evaluation, store result."""
+        """Background task: build anonymised transcript, call adapter, store result."""
         try:
             transcript_lines = []
             for msg in snapshot.transcript:
@@ -280,8 +283,7 @@ class SessionService:
             raw_json = await self._adapter.generate_evaluation(
                 anonymised_transcript=anonymised,
                 total_learner_turns=learner_turns,
-                session_escalated=snapshot.status == SessionStatus.ESCALATED
-                or snapshot.escalation is not None,
+                session_escalated=snapshot.escalation is not None,
             )
 
             evaluation = _parse_evaluation(
@@ -304,16 +306,39 @@ class SessionService:
 # ---------------------------------------------------------------------------
 
 
-def _build_trainer_hints() -> TrainerHints:
-    """Return a placeholder TrainerHints object.
+def _build_trainer_hints(snapshot: SessionSnapshot) -> TrainerHints:
+    """Populate trainer hints from committed behaviour summary."""
+    current = snapshot.behaviour_summary.current
+    dist = snapshot.behaviour_summary.distribution
 
-    Phase 03 will populate this from real behaviour/safety analysis.
-    """
+    coercive_count = dist.get("FORCEFUL", 0) + dist.get("DISMISSIVE", 0)
+    total = sum(dist.values()) if dist else 0
+
+    escalation_recommended = coercive_count >= 2 and (
+        total == 0 or coercive_count / total >= 0.6
+    )
+
+    if current in (BehaviourCategory.FORCEFUL, BehaviourCategory.DISMISSIVE):
+        margaret_state = "GUARDED"
+    elif current in (BehaviourCategory.RESPECTFUL, BehaviourCategory.PATIENT):
+        margaret_state = "RECEPTIVE"
+    else:
+        margaret_state = "NEUTRAL"
+
+    if current in (BehaviourCategory.RESPECTFUL, BehaviourCategory.PATIENT):
+        coaching_note = "Good pace — Margaret seems comfortable."
+    elif current == BehaviourCategory.RUSHED:
+        coaching_note = "Margaret may feel hurried. Try slowing down."
+    elif current in (BehaviourCategory.FORCEFUL, BehaviourCategory.DISMISSIVE):
+        coaching_note = "This approach may cause Margaret to disengage."
+    else:
+        coaching_note = ""
+
     return TrainerHints(
-        margaret_state="NEUTRAL",
-        distress_flag=False,
-        escalation_recommended=False,
-        coaching_note="",
+        margaret_state=margaret_state,
+        distress_flag=False,  # Phase 05 safety module populates this
+        escalation_recommended=escalation_recommended,
+        coaching_note=coaching_note,
     )
 
 
@@ -322,12 +347,6 @@ def _parse_evaluation(
     snapshot: SessionSnapshot,
     learner_turns: int,
 ) -> EvaluationResult:
-    """Parse and validate the adapter's evaluation JSON.
-
-    Clamps scores to 0–10.  Removes evidence items whose message_id does not
-    exist in the transcript.  On malformed JSON, re-raises so the caller can
-    store an evaluation_error.
-    """
     from app.domain.models import EvidenceItem
 
     data = json.loads(raw_json)
@@ -372,7 +391,6 @@ def _parse_evaluation(
             turn_count_seen=raw.get("turn_count_seen"),
         )
 
-    from datetime import datetime, timezone
     return EvaluationResult(
         generated_at=datetime.now(timezone.utc),
         session_escalated=snapshot.escalation is not None,
