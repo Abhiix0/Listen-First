@@ -51,6 +51,24 @@ class UnscoredReason(str, Enum):
     LIMITED_OBSERVATIONS = "limited_observations"
 
 
+class SafetyOutcome(str, Enum):
+    """Result of a pre-generation safety assessment.
+
+    CLEAR       — proceed with roleplay generation.
+    AMBIGUOUS   — no automatic action; offer the manual support affordance but
+                  do not escalate; continue roleplay.
+    ESCALATE    — genuine high-confidence learner distress or explicit manual
+                  request; transition ACTIVE → ESCALATED before any generation.
+
+    This is a training safeguard classification, not a clinical assessment.
+    It explicitly does not cover all forms of distress.
+    """
+
+    CLEAR = "CLEAR"
+    AMBIGUOUS = "AMBIGUOUS"
+    ESCALATE = "ESCALATE"
+
+
 class ErrorCode(str, Enum):
     """Machine-readable error codes returned in the typed error envelope."""
 

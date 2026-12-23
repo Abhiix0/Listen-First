@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_valid
 from app.domain.enums import (
     BehaviourCategory,
     MessageRole,
+    SafetyOutcome,
     SessionStatus,
     UnscoredReason,
 )
@@ -182,8 +183,21 @@ class FactRecord(BaseModel):
     source_message_id: str | None = None  # None only for persona facts
 
 
+class SafetyAssessment(BaseModel):
+    """Result of the pre-generation safety assessment for one learner turn."""
+
+    model_config = _UTC_MODEL_CONFIG
+
+    outcome: SafetyOutcome
+    reason: str | None = None
+    """Brief, non-judgmental rationale stored internally only. Never returned
+    to clients as it may contain sensitive interpretations."""
+    source_message_id: str | None = None
+    """ID of the learner message that triggered this assessment, once committed."""
+
+
 # ---------------------------------------------------------------------------
-# BehaviourSummary
+# TrainerHints
 # ---------------------------------------------------------------------------
 
 
