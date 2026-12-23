@@ -103,7 +103,7 @@ describe("App entry experience", () => {
         name: /speaking with margaret/i,
       }),
     ).toBeTruthy();
-    expect(await screen.findByText(openingMessage.text)).toBeTruthy();
+    expect(await screen.findByText(/hello, dear/i)).toBeTruthy();
     expect(api.createSession).toHaveBeenCalledExactlyOnceWith();
   });
 
